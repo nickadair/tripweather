@@ -272,6 +272,39 @@
     if (ph) ph.hidden = true;
   }
 
+  // Returns timeAt(fraction of route distance) -> clock time in ms.
+  // Uses each step's own distance/duration, so slow city stretches and fast
+  // highway stretches get realistic times instead of one average speed.
+  // Steps don't carry traffic, so their times are scaled to match driveSec
+  // (the leg's traffic-aware duration when available).
+  function buildRouteTimeline(leg, driveSec, departBase) {
+    var steps = leg.steps || [];
+    var totalM = leg.distance.value;
+    var stepSecSum = 0;
+    for (var s = 0; s < steps.length; s++) stepSecSum += steps[s].duration.value;
+    var scale = stepSecSum > 0 ? driveSec / stepSecSum : 1;
+    // Cumulative [metres, seconds] at the end of each step
+    var pts = [[0, 0]];
+    var m = 0, sec = 0;
+    for (var j = 0; j < steps.length; j++) {
+      m += steps[j].distance.value;
+      sec += steps[j].duration.value * scale;
+      pts.push([m, sec]);
+    }
+    return function (frac) {
+      if (pts.length < 2 || totalM <= 0) return departBase + frac * driveSec * 1000;
+      var target = Math.min(1, Math.max(0, frac)) * totalM;
+      for (var i = 1; i < pts.length; i++) {
+        if (target <= pts[i][0] || i === pts.length - 1) {
+          var d0 = pts[i - 1][0], d1 = pts[i][0];
+          var r = d1 > d0 ? Math.min(1, (target - d0) / (d1 - d0)) : 1;
+          return departBase + (pts[i - 1][1] + r * (pts[i][1] - pts[i - 1][1])) * 1000;
+        }
+      }
+      return departBase + driveSec * 1000;
+    };
+  }
+
   function routeAndMark(departBase) {
     setStatus("Finding route…", false, true);
     setBusy(true, "Finding route…");
@@ -279,7 +312,13 @@
     var req = {
       origin: startMarker.getPosition(),
       destination: endMarker.getPosition(),
-      travelMode: google.maps.TravelMode.DRIVING
+      travelMode: google.maps.TravelMode.DRIVING,
+      // Traffic-aware duration (leg.duration_in_traffic) for the chosen
+      // departure. Google rejects past times, so never send one.
+      drivingOptions: {
+        departureTime: new Date(Math.max(departBase, Date.now() + 60 * 1000)),
+        trafficModel: google.maps.TrafficModel.BEST_GUESS
+      }
     };
     directionsService.route(req, function (response, status) {
       if (status !== "OK") {
@@ -290,8 +329,9 @@
       directionsDisplay.setDirections(response);
       var leg = response.routes[0].legs[0];
       var miles = leg.distance.value / 1609.344;
-      var hours = leg.duration.value / 3600;
-      var arrival = new Date(departBase + leg.duration.value * 1000);
+      var driveSec = (leg.duration_in_traffic && leg.duration_in_traffic.value) || leg.duration.value;
+      var hours = driveSec / 3600;
+      var arrival = new Date(departBase + driveSec * 1000);
       endMarker.time = arrival.getTime();
       showSummary(miles, hours, arrival, offsetH);
 
@@ -299,15 +339,22 @@
       if (miles >= 5) {
         var n = Math.max(2, Math.round(Math.log(miles) * 1.5));
         var stepMi = miles / n;
-        var stepMs = (leg.duration.value * 1000) / n;
         var path = response.routes[0].overview_path;
+        var timeAt = buildRouteTimeline(leg, driveSec, departBase);
+        var totalPathMi = 0;
+        for (var k = 1; k < path.length; k++) {
+          totalPathMi += google.maps.geometry.spherical.computeDistanceBetween(path[k - 1], path[k]) / 1609.344;
+        }
         var lastPos = startMarker.getPosition();
-        var t = departBase;
+        var alongMi = 0;
         for (var i = 0; i < path.length; i++) {
+          if (i > 0) alongMi += google.maps.geometry.spherical.computeDistanceBetween(path[i - 1], path[i]) / 1609.344;
           var segMi = google.maps.geometry.spherical.computeDistanceBetween(lastPos, path[i]) / 1609.344;
           if (segMi >= stepMi) {
-            t += stepMs;
-            addMarker(path[i].lat(), path[i].lng(), t);
+            // overview_path is simplified (slightly shorter than the real
+            // road), so convert to a fraction of the way along the route.
+            var frac = totalPathMi > 0 ? alongMi / totalPathMi : 0;
+            addMarker(path[i].lat(), path[i].lng(), timeAt(frac));
             lastPos = path[i];
           }
         }
