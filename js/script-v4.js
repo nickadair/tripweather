@@ -248,10 +248,15 @@
   var NO_FORECAST_ICON = "./img/icons/nodata.png";
   var DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
-  // Popup/tooltip time format: "Friday, 12/4/2026, 12:56:12 PM".
+  // Popup/tooltip time format: "About 12:55 PM, Friday 12/4".
+  // Rounded to the nearest 5 minutes: the ETA is an estimate, so seconds
+  // (or exact minutes) would suggest more precision than there is.
+  // Display only; marker.time stays exact for forecast lookups.
+  var FIVE_MIN_MS = 5 * 60 * 1000;
   function formatWhen(timeMs) {
-    var d = new Date(timeMs);
-    return DAY_NAMES[d.getDay()] + ", " + d.toLocaleString();
+    var d = new Date(Math.round(timeMs / FIVE_MIN_MS) * FIVE_MIN_MS);
+    var time = d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    return "About " + time + ", " + DAY_NAMES[d.getDay()] + " " + (d.getMonth() + 1) + "/" + d.getDate();
   }
 
   // Resolves true when the marker got a forecast, false when it didn't
@@ -266,13 +271,9 @@
       var text = p.shortForecast || "";
       var temp = (p.temperature != null ? p.temperature + "\u00B0" + (p.temperatureUnit || "F") : "");
       marker.setIcon(iconFor(p));
-      // Old-version format: "Day, time<br>location" all in the heading,
-      // so the place is prominent instead of trailing small print.
-      var days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-      var day = days[new Date(marker.time).getDay()];
-      var when = new Date(marker.time).toLocaleString();
+      var when = formatWhen(marker.time);
       var where = entry.place || fallbackName || (lat.toFixed(2) + ", " + lng.toFixed(2));
-      var title = day + ", " + when + " : " + text + (temp ? " " + temp : "");
+      var title = when + " : " + text + (temp ? " " + temp : "");
       marker.setTitle(title);
       // Store popup HTML; single shared InfoWindow avoids dozens of open windows
       var wind = p.windSpeed || "";
@@ -289,7 +290,7 @@
       marker._popupHtml =
         '<div class="tw-popup">' +
           '<div class="tw-where">' + escapeHtml(where) + "</div>" +
-          '<div class="tw-when">' + escapeHtml(day) + ", " + escapeHtml(when) + "</div>" +
+          '<div class="tw-when">' + escapeHtml(when) + "</div>" +
           '<div class="tw-body">' +
             (p.icon ? '<img src="' + escapeHtml(p.icon) + '" alt="">' : "") +
             '<div class="tw-main"><div class="tw-temp">' + escapeHtml(temp) + "</div>" +
