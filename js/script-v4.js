@@ -147,17 +147,50 @@
     });
   }
 
-  function iconFor(text) {
-    var t = (text || "").toLowerCase();
-    if (t.indexOf("thunder") >= 0 || t.indexOf("storm") >= 0) return "./img/icons/thunderstorm.png";
-    if (t.indexOf("tornado") >= 0 || t.indexOf("funnel") >= 0) return "./img/icons/tornado.png";
-    if (t.indexOf("snow") >= 0 || t.indexOf("sleet") >= 0 || t.indexOf("ice") >= 0 || t.indexOf("flurr") >= 0)
-      return "./img/icons/snowy.png";
-    if (t.indexOf("rain") >= 0 || t.indexOf("shower") >= 0 || t.indexOf("drizzle") >= 0)
-      return "./img/icons/rainy.png";
-    if (t.indexOf("cloud") >= 0 || t.indexOf("overcast") >= 0 || t.indexOf("fog") >= 0)
-      return "./img/icons/cloudy.png";
-    return "./img/icons/sunny.png";
+  // Below this chance of precipitation, show the sky instead of rain/snow,
+  // so "Slight Chance Light Rain" (20%) doesn't look like a wet drive.
+  var PRECIP_ICON_MIN_POP = 30;
+
+  // Picks a map icon from an NWS hourly period: its shortForecast text,
+  // isDaytime and probabilityOfPrecipitation.
+  function iconFor(period) {
+    var p = period || {};
+    var t = " " + String(p.shortForecast || "").toLowerCase() + " ";
+    var day = p.isDaytime !== false;
+    var pop = (p.probabilityOfPrecipitation && typeof p.probabilityOfPrecipitation.value === "number")
+      ? p.probabilityOfPrecipitation.value : null;
+    // Unknown chance: trust the text.
+    var likely = pop === null || pop >= PRECIP_ICON_MIN_POP;
+    function has(re) { return re.test(t); }
+    var I = "./img/icons/";
+
+    if (has(/tornado|funnel/)) return I + "tornado.png";
+
+    // Winter weather before "storm" so snowstorms don't get the thunder icon.
+    // "Freezing fog" is fog, not precipitation.
+    var winter = has(/snow|sleet|flurr|blizzard|ice pellets|wintry|winter|\bice\b/) ||
+      (has(/freezing/) && !has(/freezing fog/));
+    if (winter && likely) return I + "snowy.png";
+
+    // Any other "storm" (tropical storm, hurricane) after winter is ruled out.
+    var stormy = has(/thunder|t-storm|tstorm|storm|hurricane/);
+    if (stormy && likely) return I + "thunderstorm.png";
+
+    var precip = has(/rain|shower|drizzle|sprinkle/);
+    if (precip && likely) return I + "rainy.png";
+
+    if (has(/windy|breezy|blustery|gust/)) return I + "wind.png";
+
+    // Sky only from here.
+    if (has(/mostly cloudy|\bcloudy\b|overcast|fog|mist/) && !has(/partly cloudy/))
+      return I + "cloudy.png";
+    if (has(/partly cloudy|partly sunny|mostly sunny|increasing clouds|decreasing clouds/) ||
+        ((winter || precip || stormy) && !likely)) {
+      // Unlikely precipitation still means some clouds around.
+      if (has(/mostly sunny/)) return day ? I + "sunny.png" : I + "moonstar.png";
+      return day ? I + "cloudysunny.png" : I + "moonstar.png";
+    }
+    return day ? I + "sunny.png" : I + "moonstar.png";
   }
 
   function cacheKey(lat, lng) {
@@ -219,7 +252,7 @@
       if (!p) return;
       var text = p.shortForecast || "";
       var temp = (p.temperature != null ? p.temperature + "\u00B0" + (p.temperatureUnit || "F") : "");
-      marker.setIcon(iconFor(text));
+      marker.setIcon(iconFor(p));
       // Old-version format: "Day, time<br>location" all in the heading,
       // so the place is prominent instead of trailing small print.
       var days = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
