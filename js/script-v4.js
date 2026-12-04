@@ -562,4 +562,11 @@
 
   // Expose for tests / inline fallback
   window.TripWeatherV4 = { onSubmit: onSubmit };
+
+  // Installable app: the service worker only adds an offline page (sw.js).
+  if ("serviceWorker" in navigator && window.isSecureContext) {
+    window.addEventListener("load", function () {
+      navigator.serviceWorker.register("sw.js").catch(function () { /* site works without it */ });
+    });
+  }
 })();
