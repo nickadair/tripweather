@@ -238,6 +238,14 @@ main {
   margin: 0 0 0.35rem;
 }
 
+.summary-note {
+  margin: 0 0 0.4rem;
+  color: var(--muted);
+  font-size: 0.9rem;
+}
+
+.summary-note[hidden] { display: none; }
+
 .legend {
   margin: 0;
   padding: 0;

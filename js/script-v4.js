@@ -11,6 +11,7 @@
   var directionsService = null;
   var infoWindow = null;
   var markers = [];
+  var searchId = 0; // bumped per search so stale results are ignored
   var startMarker = null;
   var endMarker = null;
   var forecastCache = new Map(); // "lat,lon" -> { periods: [], place: "" }
@@ -133,7 +134,8 @@
       zIndex: (typeof zIndex === "number") ? zIndex : markers.length + 1
     });
     m.time = timeMs;
-    m.setIcon("./img/icons/sunny.png");
+    // "?" until its forecast arrives, so nothing looks sunny by default.
+    m.setIcon(NO_FORECAST_ICON);
     markers.push(m);
     return m;
   }
@@ -243,13 +245,24 @@
 
   // fallbackName is only used when the weather API has no place for the
   // coordinate (start/end markers pass the route's own addresses).
+  var NO_FORECAST_ICON = "./img/icons/nodata.png";
+  var DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+  // Popup/tooltip time format: "Friday, 12/4/2026, 12:56:12 PM".
+  function formatWhen(timeMs) {
+    var d = new Date(timeMs);
+    return DAY_NAMES[d.getDay()] + ", " + d.toLocaleString();
+  }
+
+  // Resolves true when the marker got a forecast, false when it didn't
+  // (outside NWS coverage, or the API failed). Never rejects.
   function getWeather(marker, fallbackName) {
     var lat = marker.getPosition().lat();
     var lng = marker.getPosition().lng();
-    fetchHourlyPeriods(lat, lng).then(function (entry) {
+    return fetchHourlyPeriods(lat, lng).then(function (entry) {
       var periods = entry.periods;
       var p = closestPeriod(periods, marker.time);
-      if (!p) return;
+      if (!p) throw new Error("no period");
       var text = p.shortForecast || "";
       var temp = (p.temperature != null ? p.temperature + "\u00B0" + (p.temperatureUnit || "F") : "");
       marker.setIcon(iconFor(p));
@@ -288,8 +301,23 @@
         infoWindow.setContent(marker._popupHtml);
         infoWindow.open(map, marker);
       });
+      return true;
     }).catch(function () {
-      marker.setTitle(new Date(marker.time).toLocaleString() + " : No forecast (outside US coverage)");
+      // Grey "?" pin rather than leaving a misleading sunny icon.
+      marker.setIcon(NO_FORECAST_ICON);
+      var when = formatWhen(marker.time);
+      marker.setTitle(when + " : No forecast available");
+      marker._popupHtml =
+        '<div class="tw-popup">' +
+          '<div class="tw-where">' + escapeHtml(fallbackName || "Along your route") + "</div>" +
+          '<div class="tw-when">' + escapeHtml(when) + "</div>" +
+          '<div class="tw-cond">No forecast here. The National Weather Service only covers the US.</div>' +
+        "</div>";
+      marker.addListener("click", function () {
+        infoWindow.setContent(marker._popupHtml);
+        infoWindow.open(map, marker);
+      });
+      return false;
     });
   }
 
@@ -305,8 +333,21 @@
     var main = $("summaryMain");
     if (!card || !main) return;
     var arrivalStr = arrival.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    // Name the day unless you arrive today: "arrive ~Sat 12:44 PM".
+    var today = new Date();
+    if (arrival.toDateString() !== today.toDateString()) {
+      arrivalStr = arrival.toLocaleDateString([], { weekday: "short" }) + " " + arrivalStr;
+    }
     var prefix = offsetH > 0 ? "Leave in " + offsetH + " hr \u2022 " : "";
     main.textContent = prefix + Math.round(miles) + " mi \u2022 " + hours.toFixed(1) + " hr drive \u2022 arrive ~" + arrivalStr;
+    // Long drives: the times above assume no stops at all.
+    var note = $("summaryNote");
+    if (note) {
+      note.textContent = hours >= 4
+        ? "Times assume nonstop driving. Allow extra time for stops."
+        : "";
+      note.hidden = hours < 4;
+    }
     card.hidden = false;
     var ph = $("mapPlaceholder");
     if (ph) ph.hidden = true;
@@ -403,16 +444,27 @@
       setBusy(true, "Checking weather…");
       // Start/end markers know their own addresses; intermediate stops use
       // the weather API's per-coordinate place (or coordinates as fallback).
-      getWeather(startMarker, shortLabel(leg.start_address));
-      getWeather(endMarker, shortLabel(leg.end_address));
+      var jobs = [
+        getWeather(startMarker, shortLabel(leg.start_address)),
+        getWeather(endMarker, shortLabel(leg.end_address))
+      ];
       for (var j = 0; j < markers.length; j++) {
-        if (markers[j] !== startMarker && markers[j] !== endMarker) getWeather(markers[j]);
+        if (markers[j] !== startMarker && markers[j] !== endMarker) jobs.push(getWeather(markers[j]));
       }
-      // Weather fetches resolve async; release button after a beat so user can re-search
-      setTimeout(function () {
+      var thisSearch = searchId;
+      Promise.all(jobs).then(function (results) {
+        if (thisSearch !== searchId) return; // a newer search has started
         setBusy(false);
-        setStatus("Click any icon for details.", false, false);
-      }, 1200);
+        var missing = results.filter(function (ok) { return !ok; }).length;
+        if (missing === results.length) {
+          setStatus("No forecasts for this route. The National Weather Service only covers the US.", true, false);
+        } else if (missing > 0) {
+          setStatus(missing + " of " + results.length + " stops have no forecast (grey ? pins, outside the US). " +
+            "Click any icon for details.", false, false);
+        } else {
+          setStatus("Click any icon for details.", false, false);
+        }
+      });
     });
   }
 
@@ -433,13 +485,22 @@
       setStatus("Map is still loading… wait a second and try again.", true, false);
       return;
     }
+    searchId++;
     clearMarkers();
     $("summary").hidden = true;
     setStatus("Looking up places…", false, true);
     setBusy(true, "Looking up places…");
     var depart = getDepartureTime();
-    geocodeAddress(from).then(function (rFrom) {
-      return geocodeAddress(to).then(function (rTo) { return { rFrom: rFrom, rTo: rTo }; });
+    // Tag each lookup's failure with its field so the error lands on the
+    // field that actually failed.
+    function lookup(address, field) {
+      return geocodeAddress(address).catch(function (err) {
+        err.field = field;
+        throw err;
+      });
+    }
+    lookup(from, "from").then(function (rFrom) {
+      return lookup(to, "to").then(function (rTo) { return { rFrom: rFrom, rTo: rTo }; });
     }).then(function (r) {
       startMarker = addMarker(r.rFrom.geometry.location.lat(), r.rFrom.geometry.location.lng(), depart, 1);
       endMarker = addMarker(r.rTo.geometry.location.lat(), r.rTo.geometry.location.lng(), depart, 2);
@@ -447,17 +508,18 @@
       routeAndMark(depart);
     }).catch(function (err) {
       setBusy(false);
-      var msg = String((err && err.message) || "");
       if (!$("from").value.trim() || !$("to").value.trim()) return;
-      // Attribute failure to the right field when possible
-      if (markers.length === 0) {
+      var field = err && err.field;
+      if (field === "from") {
         setFieldError("from", "fromError", "Couldn't find that place. Try CITY, ST.");
         setStatus("Couldn't find that starting place.", true, false);
         $("from").focus();
-      } else {
+      } else if (field === "to") {
         setFieldError("to", "toError", "Couldn't find that place. Try CITY, ST.");
-        setStatus("Couldn't find that destination. " + msg, true, false);
+        setStatus("Couldn't find that destination.", true, false);
         $("to").focus();
+      } else {
+        setStatus("Something went wrong finding your trip. Please try again.", true, false);
       }
     });
   }
