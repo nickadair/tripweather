@@ -89,6 +89,13 @@
     directionsDisplay.setMap(map);
     directionsService = new google.maps.DirectionsService();
     infoWindow = new google.maps.InfoWindow();
+    // Close the popup when clicking anywhere outside it: on the map itself
+    // (marker clicks don't fire this) or elsewhere on the page.
+    map.addListener("click", function () { infoWindow.close(); });
+    document.addEventListener("click", function (e) {
+      var mapEl = $("map");
+      if (mapEl && !mapEl.contains(e.target)) infoWindow.close();
+    });
   }
   window.__twRealInit = realInit;
   if (window.twMapsReady) realInit();
